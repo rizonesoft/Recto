@@ -41,3 +41,5 @@ vcpkg_installed/
 # Crash dumps hold process memory (document content, credentials): never committable.
 *.dmp
 *.mdmp
+
+.private/
