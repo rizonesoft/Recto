@@ -24,9 +24,9 @@
     "executable": "python.exe"
   },
   "cppwinrt": {
-    "version": "3.0.260818.1",
-    "url": "https://www.nuget.org/api/v2/package/Microsoft.Windows.CppWinRT/3.0.260818.1",
-    "sha256": "a8993608ae9263a8288e1a1d9ee2684a5632f4acc59e1e89ddd86b3b889a7367",
+    "version": "3.1.261203.4",
+    "url": "https://www.nuget.org/api/v2/package/Microsoft.Windows.CppWinRT/3.1.261203.4",
+    "sha256": "b4ed7506ff6feb92019a8a372e37f42b7313b2f7944aa298f18e788d67ac7db2",
     "executable": "bin/cppwinrt.exe",
     "owner": "check-sdk-pins"
   },
