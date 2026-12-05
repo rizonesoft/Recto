@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import importlib.util
+import io
 import json
 import locale
 import os
@@ -235,10 +236,13 @@ def agent_command(root: Path, profile: dict, tag: str, resume_id: str | None) ->
     raise RunError(f"agent {agent!r} has no launch command")
 
 
-def run_preflight(root: Path, resume_session: str | None, profile: dict, out) -> int:
+def run_preflight(root: Path, resume_session: str | None, profile: dict, out=None):
     """Run the preflight in its own process group, given as long as its profile checks may take plus its own checks,
     and end the whole group when it overruns or the launcher is interrupted. Each of its lines is printed as it comes:
     a profile check may be a build of minutes, and a window that shows nothing until then reads as a start that hung."""
+    capture = out is None
+    if capture:
+        out = io.StringIO()
     # The preflight checks the run on the agent chosen (its CLI, version and Stop hook), not the profile's default.
     args = [sys.executable, str(HERE / "unattended-preflight.py"), "--root", str(root), "--agent", profile["agent"]]
     if resume_session:
@@ -291,8 +295,10 @@ def run_preflight(root: Path, resume_session: str | None, profile: dict, out) ->
         raise SystemExit(129)
     if overran:
         print(f"FAIL preflight: ran past {limit}s; it and its checks were ended", file=out, flush=True)
-        return 1
-    return proc.returncode
+        code = 1
+    else:
+        code = proc.returncode
+    return (code, out.getvalue().rstrip()) if capture else code
 
 
 def _end_preflight(proc: subprocess.Popen, tag: str) -> None:
