@@ -423,11 +423,13 @@ struct Allowed {
 
 // Each file allowed to name the retired stack, and why. A new entry needs a
 // reason a reviewer accepts.
-constexpr std::array<Allowed, 4> kAllowed = {{
+constexpr std::array<Allowed, 6> kAllowed = {{
 	{"design/SPEC.md", "names WinUI 3 as the Fluent look recto-ui reproduces"},
 	{"tests/recto-tests/ui_project_tests.cpp", "the Ui.Project.NoWinRtUiTypes guard tokens"},
 	{"tests/recto-tests/ui_app_tests.cpp", "this guard's own tokens"},
 	{"tests/scripts/test_merge_prs.py", "the refused winui/ pin branch regression case"},
+	{"scripts/design-lint.py", "Conclave-SDK generic design-lint kit supports XAML alongside C++"},
+	{"scripts/tests/test_design_lint.py", "Conclave-SDK generic design-lint kit test suite"},
 }};
 
 constexpr std::array<std::string_view, 7> kResidueTokens = {
