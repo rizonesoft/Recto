@@ -2040,7 +2040,8 @@ class Repository(unittest.TestCase):
         canonical = (tg.ROOT / "todo/templates/TODO-template.md").read_bytes()
         self.assertEqual((tg.ROOT / ".claude/skills/create-todo/todo-template.md").read_bytes(), canonical)
         self.assertEqual((tg.ROOT / ".agents/skills/create-todo/todo-template.md").read_bytes(), canonical)
-        for retired in (".codex/skills/create-todo", ".agents/agents", ".agents/skills.json"):
+        self.assertEqual((tg.ROOT / ".codex/skills/create-todo/todo-template.md").read_bytes(), canonical)
+        for retired in (".agents/agents", ".agents/skills.json"):
             self.assertFalse((tg.ROOT / retired).exists(), f"the removed {retired} artifact is back")
         hooks_cfg = json.loads((tg.ROOT / ".agents/hooks.json").read_text(encoding="utf-8"))
         campaign = hooks_cfg["recto-campaign"]

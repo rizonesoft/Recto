@@ -54,6 +54,11 @@ HEAVY_MODULES: dict[str, tuple[str, ...]] = {
     "scripts.tests.test_review_dispatch": ("scripts/review-dispatch.py", ".conclave/reviewers.toml"),
     "scripts.tests.test_three_pass": ("scripts/review-dispatch.py", "scripts/review-prompt.py",
                                       "scripts/lib/todo_graph.py", ".conclave/reviewers.toml"),
+    "scripts.tests.test_shortcut": ("scripts/unattended-shortcut.ps1", "scripts/campaign-icon.py",
+                                    "scripts/tests/test_shortcut.py"),
+    "scripts.tests.test_project_shortcuts": ("scripts/project-shortcuts.ps1", "scripts/lib/launchers.py",
+                                             "scripts/lib/ShellLink.cs", "scripts/campaign-icon.py",
+                                             "scripts/tests/test_project_shortcuts.py"),
 }
 
 DEFAULT_TIMEOUT = 600.0

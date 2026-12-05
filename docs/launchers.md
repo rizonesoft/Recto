@@ -86,7 +86,7 @@ When the `unattended` kit is installed, `scripts/unattended-shortcut.ps1` owns t
 Diagnose `.conclave/launchers.json` first with:
 
 ```powershell
-python scripts/lib/launchers.py show
+build\python.cmd scripts/lib/launchers.py show
 ```
 
 When the profile is valid, `show` prints one line of JSON and exits 0. When it is invalid, `show` exits 1 and names the exact field and reason; fix that field in `.conclave/launchers.json` and rerun `show` until it prints JSON.

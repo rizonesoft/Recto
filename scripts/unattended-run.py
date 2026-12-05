@@ -5,9 +5,11 @@
                                                  start (or resume) the run, and its heartbeat unless --no-heartbeat;
                                                  --ships N ends the run once it has shipped N sections
     python3 scripts/unattended-run.py status     whether the run is live, its session, start, guard, health and stall
-    python3 scripts/unattended-run.py attach [--watch]   attach to the run's tmux session (--watch: read-only)
+    python3 scripts/unattended-run.py attach [--watch]   attach to the run's tmux session (--watch: read-only, no
+                                                         typing into the run and no scrolling its history)
     python3 scripts/unattended-run.py stop       end the guard, the tmux sessions and the whole process group
     python3 scripts/unattended-run.py heartbeat [--once]   nudge an idle run; record a dead one as ended (start runs it)
+    python3 scripts/unattended-run.py shortcut [--agent A] [--dir D] [--remove]   a desktop entry that starts the run
 
 The run lives in the detached tmux session `<name>-run` (the profile's `name`), so it outlives the terminal that
 started it. `build/unattended-run.json` (the run marker) names the run: its agent session, its tmux sessions and its
@@ -26,13 +28,16 @@ import argparse
 from datetime import datetime, timezone
 import importlib.util
 import json
+import locale
 import os
 from pathlib import Path
 import re
+import select
 import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -53,6 +58,12 @@ MARKER_KEYS = ("session", "agent_session", "tmux_session", "heartbeat_session", 
 LEGACY_KEYS = ("agent_session", "start_commit", "run_started", "ship_limit")
 GUARD = "build/claude-campaign-guard.json"
 HEALTH = "build/unattended-health.json"  # written by the heartbeat on every tick
+# What unattended-shortcut.ps1 last wrote (D02 T02 §12): its arguments, for -Refresh, and each link's command, which
+# `status` compares with the current one, so a link a kit update left behind is named.
+SHORTCUTS = "build/unattended-shortcuts.json"
+REFRESH = "pwsh scripts/unattended-shortcut.ps1 -Refresh"
+SHORTCUT_WRITE = ("pwsh scripts/unattended-shortcut.ps1 -Distro <distro> -Icon <the project's icon> "
+                  "-ShortcutDir '<folder>', once for each folder the links are in,")
 NEEDS_OPERATOR = "build/unattended-needs-operator.md"  # the stall notice: nothing has shipped for stall_hours
 HEARTBEAT_STATE = "build/unattended-heartbeat.json"
 ENDED = "build/claude-campaign-ended.json"  # written by campaign_guard.py end: how the last run ended
@@ -64,7 +75,12 @@ FALLBACK_TICK_SECONDS = 300  # the template's tick, used while the profile canno
 NUDGE_PROMPT = ("The unattended run looks idle. Continue with process-plan: pick up the open section in the run file "
                 "and keep going. Never ask the operator a question.")
 HISTORY_LIMIT = 50000
+# An attached client that can type holds off the heartbeat's nudge only while its operator has typed (or scrolled)
+# within this long: a window left open on a desk is not an operator at work, and a stalled run behind it still gets
+# nudged.
+ATTENDED_SECONDS = 15 * 60
 INSIDE = "CONCLAVE_UNATTENDED_RUN"  # set inside the run, so a run cannot stop itself
+AUTOMATION = "CONCLAVE_AUTOMATION"  # set by the automations kit for a scheduled task: no run starts under it
 # Every process of a run carries this in its environment (inherited even by one that starts its own session, such as
 # a reviewer the dispatcher detaches), so a stop or a resume finds and ends the whole run, not only its group.
 TAG = "CONCLAVE_UNATTENDED_TAG"
@@ -77,6 +93,10 @@ STOP_GRACE_SECONDS = 10
 KILL_WAIT_SECONDS = 30
 # How long `stop` tries to record the run's end (state, health, notice) itself before handing it to the heartbeat.
 STOP_RECORD_SECONDS = 10
+# How long `stop` waits for the launch lock: the heartbeat holds it for a moment to write each tick's records, and a
+# stop that met that write was refused (CI red on 2026-11-14 and 2026-11-16, test_an_ordinary_start_runs_one_heartbeat
+# _and_stop_removes_it). A launch that holds it longer still refuses the stop.
+STOP_LOCK_WAIT_SECONDS = 5
 # The run `stop` ended, kept in the heartbeat's tmux session environment (memory, no disk): the heartbeat records
 # that end when `stop` could not, and keeps trying until the disk takes it.
 STOPPED = "CONCLAVE_UNATTENDED_STOPPED"
@@ -187,6 +207,8 @@ def agent_command(root: Path, profile: dict, tag: str, resume_id: str | None) ->
     agent, model, effort, skip = profile["agent"], profile["model"], profile["effort"], profile["skip_permissions"]
     prompt = RESUME_PROMPT if resume_id else (root / profile["prompt_file"]).read_text(encoding="utf-8")
     if agent == "claude":
+        if not isinstance(effort, str) or not effort.strip():
+            raise RunError("agent 'claude' requires a non-empty effort")
         # --disallowedTools takes a list, which would swallow the prompt: the options end with `--`.
         argv = ["claude", "--model", model, "--effort", effort]
         argv += ["--resume", resume_id] if resume_id else ["--session-id", tag]
@@ -213,28 +235,70 @@ def agent_command(root: Path, profile: dict, tag: str, resume_id: str | None) ->
     raise RunError(f"agent {agent!r} has no launch command")
 
 
-def run_preflight(root: Path, resume_session: str | None, profile: dict) -> tuple[int, str]:
+def run_preflight(root: Path, resume_session: str | None, profile: dict, out) -> int:
     """Run the preflight in its own process group, given as long as its profile checks may take plus its own checks,
-    and end the whole group when it overruns or the launcher is interrupted."""
+    and end the whole group when it overruns or the launcher is interrupted. Each of its lines is printed as it comes:
+    a profile check may be a build of minutes, and a window that shows nothing until then reads as a start that hung."""
+    # The preflight checks the run on the agent chosen (its CLI, version and Stop hook), not the profile's default.
     args = [sys.executable, str(HERE / "unattended-preflight.py"), "--root", str(root), "--agent", profile["agent"]]
     if resume_session:
         args += ["--resume-session", resume_session]
     limit = PREFLIGHT_SLACK_SECONDS + sum(check["timeout_seconds"] for check in profile["preflight"])
     # Its profile checks run in sessions of their own, outside its group: the tag reaches them all.
     tag = f"preflight-{uuid.uuid4()}"
-    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    hung = []  # the launcher's window closed: the checks run in sessions its hangup does not reach, so they are ended here
+    previous = signal.getsignal(signal.SIGHUP)
+    if previous == signal.SIG_DFL:
+        signal.signal(signal.SIGHUP, lambda *_: hung.append(True))
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             start_new_session=True, env={**os.environ, TAG: tag}, creationflags=lib.windowless())
+    deadline = time.monotonic() + limit
+    spoken = locale.getpreferredencoding(False)  # the preflight's own output encoding
+    pending, overran = b"", False
     try:
-        report, _ = proc.communicate(timeout=limit)
-    except subprocess.TimeoutExpired:
-        end_run_processes(tag, proc.pid, grace=0)
-        report, _ = proc.communicate()
-        return 1, (report or "").rstrip() + f"\nFAIL preflight: ran past {limit}s; it and its checks were ended"
+        with proc.stdout as pipe:
+            while True:
+                left = deadline - time.monotonic()  # read each time: a pipe that always has more holds no one past it
+                if left <= 0:
+                    overran = True
+                    break
+                if hung:
+                    raise SystemExit(129)
+                if not select.select([pipe], [], [], min(left, 0.5))[0]:
+                    continue
+                chunk = os.read(pipe.fileno(), 65536)
+                if not chunk:
+                    break
+                *lines, pending = (pending + chunk).split(b"\n")
+                for line in lines:
+                    print(line.decode(spoken, "replace").rstrip(), file=out, flush=True)
+            if pending:
+                print(pending.decode(spoken, "replace").rstrip(), file=out, flush=True)
+        if not overran:
+            try:
+                proc.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                overran = True
     except BaseException:
-        end_run_processes(tag, proc.pid, grace=0)
-        proc.communicate()
+        _end_preflight(proc, tag)
         raise
-    return proc.returncode, (report or "").rstrip()
+    finally:
+        if previous == signal.SIG_DFL:
+            signal.signal(signal.SIGHUP, previous)
+    if overran or hung:
+        _end_preflight(proc, tag)
+    if hung:  # it arrived as the preflight ended: the operator who closed the window starts nothing
+        raise SystemExit(129)
+    if overran:
+        print(f"FAIL preflight: ran past {limit}s; it and its checks were ended", file=out, flush=True)
+        return 1
+    return proc.returncode
+
+
+def _end_preflight(proc: subprocess.Popen, tag: str) -> None:
+    proc.kill()
+    proc.wait()  # reaped first: its group counts as alive until then, and the end below would wait for it
+    end_run_processes(tag, proc.pid, grace=0)
 
 
 def _alive(name: str) -> bool | None:
@@ -313,6 +377,22 @@ def end_run_processes(session: str, pgid: int | None, grace: float = STOP_GRACE_
     return tagged(session) + ([pgid] if pgid and _group_alive(pgid) else [])
 
 
+def _without_menus(run_session: str) -> None:
+    """Give the run's session a key table of its own: the server's root table without its mouse menus, whose Kill and
+    Respawn rows ended a run of six hours from a right click made to paste (2026-11-24). The operator's other sessions
+    keep the menus, and the prefix keys still detach. A copy left by an earlier run is replaced."""
+    table = f"{run_session}-keys"  # this session's own: a second run's start never touches a live run's table
+    keys = tmux("list-keys", "-T", "root", check=True).stdout.splitlines()
+    kept = [line.replace("-T root", f"-T {table}", 1) for line in keys
+            if not ("display-menu" in line and re.search(r"-T root\s+\S*Mouse", line))]
+    tmux("unbind-key", "-a", "-q", "-T", table)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".tmux") as source:
+        source.write("\n".join(kept) + "\n")
+        source.flush()
+        tmux("source-file", source.name, check=True)
+    tmux("set-option", "-t", f"={run_session}:", "key-table", table, check=True)
+
+
 def _launch(root: Path, run_session: str, argv: list[str], session: str) -> int:
     """Start `argv` as the only window of the detached tmux session `run_session`, with a 50,000-line history (tmux
     applies history-limit to new windows only, so a placeholder window is replaced), inside the repository and with
@@ -324,6 +404,9 @@ def _launch(root: Path, run_session: str, argv: list[str], session: str) -> int:
         # A session target ending in ":" (the exact name, then its current window): set-option and new-window
         # resolve -t through a pane, and a bare "=name" names no pane in tmux 3.6.
         tmux("set-option", "-t", f"={run_session}:", "history-limit", str(HISTORY_LIMIT), check=True)
+        # The mouse on, so an attached window scrolls the history with the wheel and selects with a drag.
+        tmux("set-option", "-t", f"={run_session}:", "mouse", "on", check=True)
+        _without_menus(run_session)
         # The agent's window opens on a placeholder, keeps its pane on exit, and only then is the agent respawned into
         # it: an agent that exits at once is still there to read, not a window that vanished before the option was set.
         tmux("new-window", "-d", "-t", f"={run_session}:", "-n", "agent", "-c", str(root), "sleep 30", check=True)
@@ -354,15 +437,20 @@ def _launch(root: Path, run_session: str, argv: list[str], session: str) -> int:
         raise
 
 
-def start(root: Path, out=None, supervise: bool = True, ships: int | None = None,
-          agent: str | None = None) -> int:
+def start(root: Path, out=None, supervise: bool = True, ships: int | None = None, agent: str | None = None) -> int:
     """Start the run, as the operator asked. `supervise` launches the heartbeat in its own tmux session when it is not
     running. `ships` bounds a fresh run to that many sections shipped; a resume keeps the run's own bound. Nothing
     calls this but the operator: no heartbeat, unit or task restarts a run."""
     out = out or sys.stdout
+    task = os.environ.get(AUTOMATION)
+    if task:
+        # The automations kit marks every process a scheduled task runs; however the task reached this launcher, a
+        # run starts only when its operator starts it (owner decision 2026-11-12, D02 T02 §9).
+        raise UsageError(f"start refused: it came from the scheduled task {task} ({AUTOMATION} is set), and a run "
+                         "starts only when its operator starts it")
     base = lib.load_profile(root)
     try:
-        profile = lib.runner(base, agent)
+        profile = lib.runner(base, agent)  # `--agent`: one of the profile's runners, with its model and effort
     except lib.ProfileError as exc:
         raise UsageError(str(exc)) from None
     run_session, heartbeat = names(profile)
@@ -399,7 +487,7 @@ def start(root: Path, out=None, supervise: bool = True, ships: int | None = None
             left = end_run_processes(marker["session"], marker["pgid"], grace=2)
             if left:
                 raise RunError(f"the previous run's processes {describe(left)} are still running after SIGKILL")
-        # The agent session to resume: Claude Code's is the tag; Antigravity's is what the run's guard
+        # The agent session to resume: Claude Code's is the tag; Codex's and Antigravity's is what the run's guard
         # records, and without one (the agent died before it took the guard) the run starts fresh.
         guard = owned_guard(root, old)
         resume = (old["agent_session"] or (str(guard["session_id"]) if guard else None)) if old else None
@@ -408,8 +496,7 @@ def start(root: Path, out=None, supervise: bool = True, ships: int | None = None
             print(f"start: the crashed run was {old['agent']}, the profile now names {profile['agent']}; its "
                   f"session is not resumed, and a fresh {profile['agent']} session starts", file=out)
             resume = None
-        code, report = run_preflight(root, old["session"] if old else None, profile)
-        print(report, file=out)
+        code = run_preflight(root, old["session"] if old else None, profile, out)
         if code != 0:
             print("start: the preflight refused the run (FAIL lines above); nothing was started", file=out)
             return 1
@@ -611,7 +698,8 @@ def run_finished(root: Path, marker: dict) -> bool:
 def _nudge(root: Path, run_session: str, profile: dict, state: dict, now: float, out,
            prompt: str = NUDGE_PROMPT) -> None:
     """Prompt a run whose window has shown nothing for idle_minutes, at most once per idle_minutes, unless an
-    operator is attached with a client that can type (a read-only watcher does not count). A nudge counts only when
+    operator is at work: attached with a client that can type and active within ATTENDED_SECONDS (a read-only
+    watcher, or a window left open and untouched, does not count). A nudge counts only when
     tmux answered the client query and accepted the prompt. A stalled run gets the stall prompt (§8)."""
     idle = profile["idle_minutes"] * 60
     target = f"={run_session}:agent"
@@ -622,12 +710,12 @@ def _nudge(root: Path, run_session: str, profile: dict, state: dict, now: float,
         return
     if now - int(activity) < idle or (state.get("last_nudge") and now - state["last_nudge"] < idle):
         return
-    clients = tmux("list-clients", "-t", f"={run_session}", "-F", "#{client_readonly}")
+    clients = tmux("list-clients", "-t", f"={run_session}", "-F", "#{client_readonly} #{client_activity}")
     if clients.returncode != 0:
         state["last_error"] = f"tmux could not list the clients of {run_session}; no nudge sent"
         return
-    if "0" in clients.stdout.split():
-        return  # an operator is attached and may be typing
+    if any(attended(line, now) for line in clients.stdout.splitlines()):
+        return  # an operator is attached and typing
     typed = tmux("send-keys", "-t", target, "-l", prompt)
     entered = tmux("send-keys", "-t", target, "Enter") if typed.returncode == 0 else typed
     if entered.returncode != 0:
@@ -636,6 +724,15 @@ def _nudge(root: Path, run_session: str, profile: dict, state: dict, now: float,
     state["last_nudge"], state["last_error"] = now, None
     print(f"heartbeat: nudged {run_session} after {int(now - int(activity))}s without activity", file=out)
     note_resumption(root, out)
+
+
+def attended(client: str, now: float) -> bool:
+    """Whether one `list-clients` line ("<readonly> <activity>") is an operator at work: a client that can type and
+    was used within ATTENDED_SECONDS. A writable client whose activity tmux did not give counts as attended."""
+    fields = client.split()
+    if not fields or fields[0] != "0":
+        return False
+    return len(fields) < 2 or not fields[1].isdigit() or now - int(fields[1]) < ATTENDED_SECONDS
 
 
 def note_resumption(root: Path, out) -> None:
@@ -719,7 +816,12 @@ def tick(root: Path, now: float, state: dict, out=None) -> int:
         state["last_error"] = f"ships could not be counted ({exc}); counted again next tick"
         print(f"heartbeat: {state['last_error']}", file=out)
     if run_finished(root, marker):
-        return _ended(root, marker, "the run ended itself", state, now, out)
+        # A guard `stop` ended is the operator's stop, not the run ending itself: recorded as anything else, the
+        # stop's hand-off reads as unrecorded and the heartbeat outlived the stop by a tick (2026-11-18). The stop's
+        # flag in this heartbeat's session says so; the guard's end reason cannot, since the heartbeat's own cleanup
+        # ends a guard as operator-stop too.
+        stopped = stopped_run() == marker["session"]
+        return _ended(root, marker, STOP_REASON if stopped else "the run ended itself", state, now, out)
     if marker["ship_limit"] and (state.get("ships") or 0) >= marker["ship_limit"]:
         print(f"heartbeat: run {marker['session']} shipped {state['ships']} of its {marker['ship_limit']} section(s)",
               file=out)
@@ -916,7 +1018,144 @@ def status(root: Path, out=None) -> int:
     except OSError as exc:
         notice = f"{NEEDS_OPERATOR} cannot be read ({exc})"
     print(f"needs operator:\n{notice.rstrip()}" if notice else "needs operator: no", file=out)
+    print(f"shortcuts: {shortcut_state(root)}", file=out)
     return 0
+
+
+def link_command(kind) -> str | None:
+    """The command a Windows link of `kind` (a runner, `watch` or `stop`) runs now, or None for a kind there is none."""
+    if kind == "watch":
+        return watch_command()
+    if kind == "stop":
+        return stop_command()
+    return start_command(kind) if kind in lib.AGENTS else None
+
+
+# The shape of a shortcut record, exactly as unattended-shortcut.ps1's Save-Sets writes it: every key in its own case,
+# every value non-empty text, a list holding items of its one element's shape (D02 T02 §12; the script holds the same).
+SHORTCUT_RECORD_SHAPE = {"sets": [{"written": "", "links": [{"label": "", "kind": "", "command": ""}],
+                                 "args": {"Distro": "", "Icon": "", "Project": "", "ShortcutDir": "", "IconDir": ""}}]}
+
+
+def fits_shape(value, shape) -> bool:
+    if isinstance(shape, dict):
+        return isinstance(value, dict) and all(key in value and fits_shape(value[key], part)
+                                               for key, part in shape.items())
+    if isinstance(shape, list):
+        return isinstance(value, list) and all(fits_shape(item, shape[0]) for item in value)
+    return isinstance(value, str) and bool(value)
+
+
+def unique_keys(pairs):
+    """An object of a shortcut record, refused when a key repeats (in any case): PowerShell refuses such a file."""
+    keys = [key.lower() for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("a key repeats")
+    return dict(pairs)
+
+
+def _no_constant(name):
+    """NaN and Infinity, which Python's json takes and strict JSON does not."""
+    raise ValueError(f"{name} is not JSON")
+
+
+def shortcut_sets(text: str) -> list | None:
+    """The sets of a shortcut record, read by its shape (SHORTCUT_RECORD_SHAPE). None for anything else (empty, blank,
+    `null`, a list, a key in another case, a field missing or of another type): a damaged record, never an empty one."""
+    try:
+        data = json.loads(text, object_pairs_hook=unique_keys, parse_constant=_no_constant) if text.strip() else None
+    except ValueError:
+        return None
+    return data["sets"] if fits_shape(data, SHORTCUT_RECORD_SHAPE) else None
+
+
+SHORTCUT_DAMAGED, SHORTCUT_BUSY = 3, 4  # `shortcut-record`'s exits: the file is not a record; it cannot be opened now
+
+
+def read_shortcut_record(path: Path) -> tuple[list | None, str, int]:
+    """(sets, why, exit): the record's sets, read from its bytes as one reader for every caller (status here, and
+    unattended-shortcut.ps1 through `shortcut-record`): strict UTF-8 (a byte order mark allowed), strict JSON, the
+    writer's shape. No file is no sets. A file that is not such a record is (None, why, SHORTCUT_DAMAGED), and one
+    that cannot be opened now (another program holds it) is (None, why, SHORTCUT_BUSY): it may be sound, so it is
+    never taken as damaged (D02 T02 §12: reconciliations 1, 7, 9 to 14)."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return [], "", 0
+    except OSError as exc:
+        return None, f"it cannot be opened now ({exc.strerror or exc})", SHORTCUT_BUSY
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        return None, f"it is not UTF-8 ({exc.reason} at byte {exc.start})", SHORTCUT_DAMAGED
+    sets = shortcut_sets(text)
+    if sets is None:
+        return None, "it is not a record of sets as unattended-shortcut.ps1 writes them", SHORTCUT_DAMAGED
+    return sets, "", 0
+
+
+def shortcut_record(path: Path, out=None) -> int:
+    """`shortcut-record <file>`: the record's sets as JSON on one line (exit 0), or why it cannot be read: exit 3 for
+    a file that is not a record, 4 for one that cannot be opened now. For unattended-shortcut.ps1, so the script and
+    status read a record with one reader."""
+    out = out or sys.stdout
+    sets, why, code = read_shortcut_record(path)
+    if sets is None:
+        print(why, file=out)
+        return code
+    print(json.dumps({"sets": sets}), file=out)  # ASCII only (ensure_ascii), whatever the console's code page
+    return 0
+
+
+def shortcut_state(root: Path) -> str:
+    """What `status` says of the Windows links unattended-shortcut.ps1 recorded, one set per desktop folder: none,
+    current, or each one whose command is no longer the current one (a kit update changed it after it was written),
+    with the re-run. It reads the record, not the links (which only Windows can read: `-Check` does)."""
+    path = root / SHORTCUTS
+    if not path.exists():
+        return "none recorded"
+    sets, why, code = read_shortcut_record(path)
+    if code == SHORTCUT_BUSY:
+        return f"{SHORTCUTS} cannot be read ({why}); look again once nothing holds it"
+    if sets is None:
+        return f"{SHORTCUTS} cannot be read ({why}); move it aside and run {SHORTCUT_WRITE} on Windows"
+    links = [(entry, link) for entry in sets for link in entry["links"]]
+    if not links:
+        return f"{SHORTCUTS} names no links; run {REFRESH} on Windows"
+    stale = []
+    for entry, link in links:
+        kind = link.get("kind") if isinstance(link, dict) else None
+        command = link_command(kind)
+        if command is not None and link.get("command") == command:
+            continue
+        label = str(link.get("label")) if isinstance(link, dict) else repr(link)
+        folder = (entry.get("args") or {}).get("ShortcutDir")
+        stale.append(f"{label} (in {folder}, written {entry.get('written')})" if len(sets) > 1 else label)
+    written = ", ".join(str(entry.get("written")) for entry in sets)
+    if stale:
+        return (f"stale: {', '.join(stale)}: recorded before the current commands; run {REFRESH} on Windows"
+                + (" with -ShortcutDir for each folder" if len(sets) > 1 else f" (written {written})"))
+    return (f"current as recorded ({len(links)} written {written}; pwsh scripts/unattended-shortcut.ps1 -Check "
+            "reads the links themselves)")
+
+
+class Unfailing:
+    """A stream that drops what it cannot write (a closed terminal, a broken pipe) instead of raising."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def write(self, text: str) -> int:
+        try:
+            return self.stream.write(text)
+        except (OSError, ValueError):
+            return len(text)
+
+    def flush(self) -> None:
+        try:
+            self.stream.flush()
+        except (OSError, ValueError):
+            pass
 
 
 def attach_command(run_session: str, watch: bool) -> list[str]:
@@ -940,7 +1179,7 @@ def stop(root: Path, out=None) -> int:
               file=out)
         return 2
     profile = lib.load_profile(root)
-    with lib.launch_lock(root):
+    with lib.launch_lock(root, wait=STOP_LOCK_WAIT_SECONDS):
         marker, problem = read_marker(root)
         if problem:
             print(f"stop: {problem}; stopping the profile's sessions", file=out)
@@ -998,6 +1237,75 @@ def stop(root: Path, out=None) -> int:
     return 0
 
 
+# The desktop entries `shortcut` writes (D02 T02 §10), one per runner: the name each runner's launcher carries.
+RUNNER_LABEL = {"claude": "Claude", "codex": "Codex", "agy": "Gemini"}
+DESKTOP_MARK = "X-Conclave-Project"
+
+
+def start_command(agent: str) -> str:
+    """The shell command every launcher of the run runs in the project (the Linux entry here, the Windows shortcut
+    through wsl.exe): start the run on `agent`, then attach to it with keyboard and mouse (a run already going is
+    just attached, its start refused); when there is no run to attach to, say so and wait for Enter."""
+    return (f"python3 scripts/unattended-run.py start --agent {agent}; "
+            "python3 scripts/unattended-run.py attach || "
+            "{ echo 'The run did not start: the reason is above. Press Enter to close.'; read -r _; }")
+
+
+def watch_command() -> str:
+    """The shell command the Windows "Watch run" shortcut runs in the project: attach with keyboard and mouse (detach
+    with Ctrl-b d, and the window closes); when there is no run to watch, say so and wait for Enter."""
+    return ("python3 scripts/unattended-run.py attach || "
+            "{ echo 'There is no run to watch: the reason is above. Press Enter to close.'; read -r _; }")
+
+
+def stop_command() -> str:
+    """The shell command the Windows "Stop run" shortcut runs in the project: ask first, stop only on `y`, and keep
+    the outcome on screen until Enter."""
+    # No double quote: the Windows command line between PowerShell and wsl.exe strips them.
+    return ("read -r -p 'Stop the unattended run? Type y and press Enter: ' answer; "
+            "case $answer in y) python3 scripts/unattended-run.py stop;; *) echo 'Not stopped.';; esac; "
+            "echo 'Press Enter to close.'; read -r _")
+
+
+def desktop_entry(root: Path, profile: dict, agent: str) -> str:
+    """A desktop entry that opens a terminal in the project and starts the run on `agent`; on a failure it says so and
+    waits for Enter, so the reason stays on screen. The project path is the entry's `Path`, never part of `Exec`,
+    so no character in it needs quoting."""
+    label = f"{profile['name']} {RUNNER_LABEL[agent]} campaign"
+    command = start_command(agent)
+    return ("[Desktop Entry]\nType=Application\n"
+            f"Name={label}\nComment=Start the {profile['name']} unattended run on {RUNNER_LABEL[agent]}\n"
+            f"Path={root}\nExec=bash -lc \"{command}\"\nTerminal=true\n{DESKTOP_MARK}={root}\n")
+
+
+def shortcut(root: Path, agent: str | None, folder: Path | None, remove: bool, out=None) -> int:
+    """Write the project's desktop entry for `agent` (the profile's own by default), or with `remove` delete every
+    entry this project wrote, found by its mark whatever the profile now says."""
+    out = out or sys.stdout
+    folder = folder or Path.home() / ".local" / "share" / "applications"
+    if remove:
+        removed = 0
+        for path in sorted(folder.glob("*-campaign.desktop")) if folder.is_dir() else []:
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if f"\n{DESKTOP_MARK}={root}\n" in text:
+                path.unlink()
+                removed += 1
+                print(f"shortcut: removed {path}", file=out)
+        print(f"shortcut: {removed} entr{'y' if removed == 1 else 'ies'} of {root} removed", file=out)
+        return 0
+    try:
+        profile = lib.runner(lib.load_profile(root), agent)
+    except lib.ProfileError as exc:
+        raise UsageError(str(exc)) from None
+    path = folder / f"{profile['name']}-{profile['agent']}-campaign.desktop"
+    lib.write_atomic(path, desktop_entry(root, profile, profile["agent"]))
+    print(f"shortcut: wrote {path}", file=out)
+    return 0
+
+
 def _ship_limit(text: str) -> int:
     """`--ships N`: a whole number above 0."""
     if not re.fullmatch(r"[0-9]+", text or "") or int(text) <= 0:
@@ -1005,7 +1313,8 @@ def _ship_limit(text: str) -> int:
     return int(text)
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """The launcher's command line, which docs/unattended-run.md's examples are checked against."""
     parser = argparse.ArgumentParser(description="Start, show, attach to and stop an unattended agent run.")
     parser.add_argument("--root", default=str(HERE.parent), help="the repository (default: this script's)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1017,11 +1326,24 @@ def main(argv: list[str] | None = None) -> int:
                               help="end the run once it has shipped N sections (the heartbeat enforces it)")
     sub.add_parser("status")
     attach_parser = sub.add_parser("attach")
-    attach_parser.add_argument("--watch", action="store_true", help="attach read-only")
+    attach_parser.add_argument("--watch", action="store_true",
+                               help="attach read-only: no typing into the run and no scrolling its history")
     sub.add_parser("stop")
+    shortcut_parser = sub.add_parser("shortcut")
+    shortcut_parser.add_argument("--agent", choices=lib.AGENTS, help="the runner (default: the profile's own agent)")
+    shortcut_parser.add_argument("--dir", help="where to write it (default: ~/.local/share/applications)")
+    shortcut_parser.add_argument("--remove", action="store_true", help="remove this project's entries")
+    record_parser = sub.add_parser("shortcut-record", help="read the Windows links' record (for the shortcut script)")
+    record_parser.add_argument("file")
     beat_parser = sub.add_parser("heartbeat")
     beat_parser.add_argument("--once", action="store_true", help="one tick, then exit")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.command == "shortcut-record":  # the one command Windows runs: the shortcut script's reader
+        return shortcut_record(Path(args.file))
     if os.name == "nt":
         print("unattended-run: the run lives in tmux, on Linux and in WSL: run this in WSL", file=sys.stderr)
         return 1
@@ -1035,6 +1357,13 @@ def main(argv: list[str] | None = None) -> int:
             return attach(root, args.watch)
         if args.command == "heartbeat":
             return heartbeat(root, once=args.once)
+        if args.command == "shortcut":
+            return shortcut(root, args.agent, Path(args.dir).resolve() if args.dir else None, args.remove)
+        # The operator's stop finishes whatever happens to its window: the Stop shortcut's window closed mid-stop hung
+        # it up after the guard ended and before the marker went (2026-11-18), and the heartbeat finished it a tick
+        # later. A hangup is ignored, and a terminal gone under a print drops the print, not the stop.
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        sys.stdout, sys.stderr = Unfailing(sys.stdout), Unfailing(sys.stderr)
         return stop(root)
     except UsageError as exc:
         print(f"unattended-run: {exc}", file=sys.stderr)

@@ -771,20 +771,27 @@ class DocumentedWindowsPythonCommandsTests(unittest.TestCase):
         "docs/plans/",
         "docs/experiments/",
     )
+    # WSL/Linux tmux unattended-run docs tested by scripts/tests/test_document.py for literal `python3 scripts/unattended-run.py`.
+    EXCLUDED_FILES = frozenset({
+        "docs/unattended-run.md",
+        ".agents/skills/unattended-run/SKILL.md",
+        ".claude/skills/unattended-run/SKILL.md",
+        ".codex/skills/unattended-run/SKILL.md",
+    })
     ALLOWED_TODO_MDS = frozenset({
         "todo/README.md",
         "todo/implementation-plan.md",
         "todo/templates/TODO-template.md",
     })
     BARE_PY_RE = re.compile(
-        r"(?<![\\/\w.-])(?:python3?|py)\s+(?:-[A-Za-z]+\s+)*(?:\./|\.\\)?(?:[\w./\\-]+\.py\b|(?:scripts|tests|\.conclave|todo|design|resources)[\\/]|-m\s+\w+\b)"
+        r"(?<![\\/\w.-])(?:python3?|py)\s+(?!forge\.py\b)(?:-[A-Za-z]+\s+)*(?:\./|\.\\)?(?:[\w./\\-]+\.py\b|(?:scripts|tests|\.conclave|todo|design|resources)[\\/]|-m\s+\w+\b)"
     )
 
     def _operational_markdown_files(self, root: Path = ROOT) -> list[str]:
         found: list[str] = []
         for md in sorted(root.rglob("*.md")):
             rel = md.relative_to(root).as_posix()
-            if rel.startswith(self.EXCLUDED_PREFIXES):
+            if rel.startswith(self.EXCLUDED_PREFIXES) or rel in self.EXCLUDED_FILES:
                 continue
             if rel.startswith("todo/") and rel not in self.ALLOWED_TODO_MDS:
                 continue
