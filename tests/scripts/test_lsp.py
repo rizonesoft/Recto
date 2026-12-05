@@ -423,11 +423,14 @@ class BuiltinStdlibPythonLsp(unittest.TestCase):
         lsp = PYTHON_LSP.StdlibPythonLsp(ROOT)
         unattended_run = ROOT / "scripts" / "unattended-run.py"
         unattended_lib = (ROOT / "scripts" / "lib" / "unattended.py").resolve()
-        # `creationflags=lib.windowless()` at 1-based line 114, col 49 (0-based 113, 48).
-        defs = lsp._definitions(unattended_run, 113, 48)
+        # `creationflags=lib.windowless()` in `scripts/unattended-run.py`.
+        ur_lines = unattended_run.read_text(encoding="utf-8").splitlines()
+        win_ln = next(i for i, ln in enumerate(ur_lines) if "creationflags=lib.windowless()" in ln)
+        win_col = ur_lines[win_ln].index("windowless") + 2
+        defs = lsp._definitions(unattended_run, win_ln, win_col)
         self.assertEqual(len(defs), 1, defs)
         self.assertEqual(defs[0]["uri"], unattended_lib.as_uri())
-        hover = lsp._hover(unattended_run, 113, 48)
+        hover = lsp._hover(unattended_run, win_ln, win_col)
         self.assertIsNotNone(hover)
         assert hover is not None
         self.assertIn("def windowless()", hover["contents"]["value"])

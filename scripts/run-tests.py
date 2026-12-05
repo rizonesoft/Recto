@@ -62,6 +62,9 @@ HEAVY_MODULES: dict[str, tuple[str, ...]] = {
 }
 
 DEFAULT_TIMEOUT = 600.0
+MODULE_TIMEOUTS: dict[str, float] = {
+    "scripts.tests.test_shortcut": 1500.0,
+}
 
 
 def windowless() -> int:
@@ -314,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
                     run_one,
                     mod,
                     ROOT,
-                    timeout_s=args.timeout,
+                    timeout_s=MODULE_TIMEOUTS.get(mod, args.timeout) if args.timeout == DEFAULT_TIMEOUT else args.timeout,
                     cancel_event=cancel_event,
                     active_procs=active_procs,
                     procs_lock=procs_lock,

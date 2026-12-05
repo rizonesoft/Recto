@@ -45,6 +45,7 @@ CompileFlags:
     - /std:c++23
   Add:
     - /std:c++23preview
+    - -fms-compatibility-version=19.52
 Index:
   Background: Build
 Diagnostics:

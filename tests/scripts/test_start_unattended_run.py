@@ -255,23 +255,27 @@ class CampaignIcon(unittest.TestCase):
     def test_the_icon_keeps_every_size_and_carries_the_badge_bottom_right(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "badged.ico"
-            run = subprocess.run([sys.executable, str(ICON_SCRIPT), str(target), "#D97757"],
+            base_ico = ROOT / "resources" / "ico" / "recto.ico"
+            run = subprocess.run([sys.executable, str(ICON_SCRIPT), "badge", str(base_ico), "claude", str(target)],
                                  capture_output=True, text=True, timeout=120, creationflags=no_window())
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertEqual(os.listdir(tmp), ["badged.ico"])  # no partial file is left beside it
             plain = _icon_mod.read_ico((ROOT / "resources" / "ico" / "recto.ico").read_bytes())
             badged = _icon_mod.read_ico(target.read_bytes())
-            self.assertEqual(sorted(badged), sorted(plain))
+            self.assertEqual(sorted(badged), list(_icon_mod.SIZES))
+            self.assertTrue(set(plain).issubset(badged))
             for size in (16, 256):
-                at = round(size * 0.75)  # the badge's centre
-                for got, want in zip(self._pixel(badged[size][2], size, at, at), (217, 119, 87, 255)):
+                at = round(size * 0.75)  # the badge's centre (white runner mark at >= 32px, solid badge colour below)
+                expected = (255, 255, 255, 255) if size >= _icon_mod.MARK_FROM else (217, 119, 87, 255)
+                for got, want in zip(self._pixel(badged[size][2], size, at, at), expected):
                     self.assertAlmostEqual(got, want, delta=0 if size == 256 else 6)
                 self.assertEqual(self._pixel(badged[size][2], size, 1, 1),
                                  self._pixel(plain[size][2], size, 1, 1))
 
     def test_a_bad_colour_is_refused_and_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run = subprocess.run([sys.executable, str(ICON_SCRIPT), str(Path(tmp) / "badged.ico"), "orange"],
+            base_ico = ROOT / "resources" / "ico" / "recto.ico"
+            run = subprocess.run([sys.executable, str(ICON_SCRIPT), "badge", str(base_ico), "orange", str(Path(tmp) / "badged.ico")],
                                  capture_output=True, text=True, timeout=120, creationflags=no_window())
             self.assertEqual(run.returncode, 2)
             self.assertEqual(os.listdir(tmp), [])
