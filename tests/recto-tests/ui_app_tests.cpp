@@ -414,7 +414,7 @@ std::vector<std::string> package_findings(std::string_view text)
 
 // Dated history keeps its words: the plan, the specs, the review records, the
 // TODO tree and the rejected design explorations.
-constexpr std::array<std::string_view, 5> kHistoryPrefixes = {"docs/plans/", "docs/specs/", "docs/reviews/", "todo/", "design/mockups/"};
+constexpr std::array<std::string_view, 6> kHistoryPrefixes = {"docs/plans/", "docs/specs/", "docs/reviews/", "docs/phase-runs/", "todo/", "design/mockups/"};
 
 struct Allowed {
 	std::string_view path;
