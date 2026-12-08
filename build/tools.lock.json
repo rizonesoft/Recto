@@ -6,21 +6,21 @@
     "executable": "ninja.exe"
   },
   "cmake": {
-    "version": "4.5.0",
-    "url": "https://github.com/Kitware/CMake/releases/download/v4.5.0/cmake-4.5.0-windows-x86_64.zip",
-    "sha256": "301b1728317ccd84e984b02e366a8293735bc5ac618757d3d8f58b578f062411",
-    "executable": "cmake-4.5.0-windows-x86_64/bin/cmake.exe"
+    "version": "4.5.1",
+    "url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-windows-x86_64.zip",
+    "sha256": "bfe6eadb245dc8213e0d3feea316b520cb2aae92f5667ffd76059ba6b05c430c",
+    "executable": "cmake-4.5.1-windows-x86_64/bin/cmake.exe"
   },
   "sccache": {
-    "version": "0.19.0",
-    "url": "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-x86_64-pc-windows-msvc.zip",
-    "sha256": "28be8c61f6b2c89b9eb2869f6af7f78e6f992e78a8abae0ce855fcc129cbeac1",
-    "executable": "sccache-v0.19.0-x86_64-pc-windows-msvc/sccache.exe"
+    "version": "0.21.0",
+    "url": "https://github.com/mozilla/sccache/releases/download/v0.21.0/sccache-v0.21.0-x86_64-pc-windows-msvc.zip",
+    "sha256": "1a2b19e68170ce500784a9d252c2a63eeca37fe5649bccb6a6bc681072241a34",
+    "executable": "sccache-v0.21.0-x86_64-pc-windows-msvc/sccache.exe"
   },
   "cpython": {
-    "version": "3.15.2",
-    "url": "https://www.python.org/ftp/python/3.15.2/python-3.15.2-embed-amd64.zip",
-    "sha256": "d012f3aa29cf07436dae8aea1fec0fd195c2612a0b059b1f915ae0afb9ad1f62",
+    "version": "3.15.3",
+    "url": "https://www.python.org/ftp/python/3.15.3/python-3.15.3-embed-amd64.zip",
+    "sha256": "7a81e95e5d28752c0a22b3eb6511738ce22749c78d58785bcd41678477b1be50",
     "executable": "python.exe"
   },
   "cppwinrt": {
