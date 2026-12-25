@@ -225,12 +225,10 @@ PdfResult<SimpleEncoding> SimpleEncoding::build(const PdfValue* encoding, bool s
 			if (base.has_value()) {
 				fill_base(*base);
 				note_named(*base);
-			} else if (embedded && built_in != nullptr) {
-				result.names_ = *built_in; // Table 114: an embedded program's own encoding is the implicit base
+			} else if ((embedded || symbolic) && built_in != nullptr) {
+				result.names_ = *built_in; // Table 114: embedded program or symbolic font built-in encoding is the implicit base
 			} else if (!symbolic) {
 				fill_base(BaseEncoding::Standard); // Table 114: Differences apply to StandardEncoding
-			} else if (built_in != nullptr) {
-				result.names_ = *built_in; // and to the built-in encoding of a symbolic font
 			}
 			if (const PdfArray* differences = dict->get_array("Differences")) {
 				result.has_differences_ = true;
@@ -425,8 +423,8 @@ void add_single(std::vector<TrueTypeTables::Group>& groups, uint32_t code, uint3
 	}
 	const uint32_t version = post->u32(0u);
 	if (version == 0x00010000u) {
-		for (uint16_t glyph = 0; glyph < kMacGlyphNames.size(); ++glyph) {
-			names.emplace_back(std::string(kMacGlyphNames[glyph]), glyph);
+		for (size_t glyph = 0; glyph < kMacGlyphNames.size(); ++glyph) {
+			names.emplace_back(std::string(kMacGlyphNames[glyph]), static_cast<uint16_t>(glyph));
 		}
 	} else if (version == 0x00020000u) {
 		if (!post->fits(32u, 2u)) {

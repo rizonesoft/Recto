@@ -22,8 +22,11 @@ thread_local int g_lexer_alloc_fail_countdown = -1;
 
 void* lexer_allocate(size_t bytes)
 {
-	if (g_lexer_alloc_fail_countdown >= 0 && g_lexer_alloc_fail_countdown-- == 0) {
-		throw std::bad_alloc();
+	if (g_lexer_alloc_fail_countdown >= 0) {
+		const int remaining = g_lexer_alloc_fail_countdown--;
+		if (remaining == 0) {
+			throw std::bad_alloc();
+		}
 	}
 	void* ptr = ::operator new(bytes);
 	g_lexer_live_bytes.fetch_add(bytes, std::memory_order_relaxed);

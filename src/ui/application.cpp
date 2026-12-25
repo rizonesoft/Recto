@@ -131,7 +131,9 @@ std::wstring describe_startup_failure(const StartupFailure& failure)
 {
 	const wchar_t* operation = failure.operation != nullptr ? failure.operation : L"Startup";
 	wchar_t code[16]{};
-	swprintf_s(code, L"0x%08lX", failure.error);
+	if (swprintf_s(code, L"0x%08lX", failure.error) < 0) {
+		code[0] = L'\0';
+	}
 
 	wchar_t* system_text = nullptr;
 	const DWORD length = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,

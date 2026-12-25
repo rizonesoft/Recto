@@ -157,7 +157,7 @@ PdfResult<std::unique_ptr<RenderPool>> RenderPool::start(
 		std::unique_lock lock(s.mutex);
 		s.changed.wait(lock, [&] { return s.reported == workers; });
 		if (s.failure.has_value()) {
-			const PdfError failure = *s.failure;
+			PdfError failure = *s.failure;
 			lock.unlock();
 			s.stop_starting();
 			return failure;

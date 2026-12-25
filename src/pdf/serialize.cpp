@@ -126,7 +126,9 @@ public:
 
 	void rollback() noexcept
 	{
-		out_.resize(start_);
+		while (out_.size() > start_) {
+			out_.pop_back();
+		}
 	}
 
 private:

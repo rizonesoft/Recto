@@ -448,12 +448,10 @@ uint32_t CidToGidMap::glyph(uint32_t cid) const noexcept
 uint16_t cid_glyph(uint32_t cid, CidFontKind kind, const CidToGidMap& map, const LoadedFont* font) noexcept
 {
 	uint32_t glyph = cid;
-	if (kind == CidFontKind::CIDFontType2) {
-		glyph = map.glyph(cid);
-	} else if (font != nullptr && font->cid_keyed()) {
+	if (kind != CidFontKind::CIDFontType2 && font != nullptr && font->cid_keyed()) {
 		glyph = font->glyph_for_cid(cid).value_or(0u);
 	} else {
-		glyph = map.glyph(cid); // the charset of an OpenType-wrapped CID-keyed CFF, else the identity
+		glyph = map.glyph(cid); // Type 2 CIDToGIDMap, OpenType-wrapped CID-keyed CFF charset, or identity
 	}
 	if (glyph > 0xFFFFu || (font != nullptr && glyph >= font->glyph_count())) {
 		return 0u;

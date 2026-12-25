@@ -278,7 +278,7 @@ Parser::Parser(
 	size_t max_recursion_depth,
 	size_t max_container_elements) noexcept
 	: owned_lexer_(std::in_place, input)
-	, lexer_(&owned_lexer_.value())
+	, lexer_(&*owned_lexer_)
 	, max_recursion_depth_(std::min(max_recursion_depth, kMaxParserRecursionDepth))
 	, max_container_elements_(std::min(max_container_elements, kMaxContainerElements))
 {

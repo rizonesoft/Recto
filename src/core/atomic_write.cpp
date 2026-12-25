@@ -36,7 +36,7 @@ void reached(detail::AtomicWriteStage stage, const std::wstring& temporary) noex
 	if (g_hook != nullptr) {
 		try {
 			g_hook(stage, std::filesystem::path(temporary), g_hook_context);
-		} catch (const std::bad_alloc&) {
+		} catch (const std::bad_alloc&) { // NOLINT(bugprone-empty-catch): test hook path allocation failure is intentionally non-fatal
 			// A path the hook could not be given: the hook is skipped, the write goes on.
 		}
 	}
@@ -185,8 +185,11 @@ private:
 	}
 	SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), security.get(), FALSE};
 	for (int attempt = 0; attempt < 64; ++attempt) {
-		wchar_t name[64];
-		::swprintf_s(name, L".~recto-%08lx-%08x.tmp", ::GetCurrentProcessId(), counter.fetch_add(1u));
+		wchar_t name[64]{};
+		if (::swprintf_s(name, L".~recto-%08lx-%08x.tmp", ::GetCurrentProcessId(), counter.fetch_add(1u)) < 0) {
+			::SetLastError(ERROR_INVALID_DATA);
+			return INVALID_HANDLE_VALUE;
+		}
 		path = (folder / name).wstring();
 		const HANDLE handle = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0u, replacing ? &attributes : nullptr, CREATE_NEW,
 			FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_HIDDEN, nullptr);

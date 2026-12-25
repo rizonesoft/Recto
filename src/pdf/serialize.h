@@ -12,7 +12,7 @@
 namespace recto::pdf {
 
 // The most bytes one call writes: a stream at the largest decoded size and its dictionary.
-inline constexpr size_t kMaxSerializedBytes = 512u * 1024u * 1024u;
+inline constexpr size_t kMaxSerializedBytes = size_t{512} * 1024u * 1024u;
 
 // The deepest nesting of arrays and dictionaries written, the parser's own limit (`kMaxParserRecursionDepth`).
 inline constexpr size_t kMaxSerializedDepth = 64u;

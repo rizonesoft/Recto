@@ -1,0 +1,39 @@
+---
+# Recto clang-tidy configuration (D06 T02 s12).
+# Families: bugprone-*, cert-*, concurrency-*, clang-analyzer-*, performance-*.
+# Every excluded check is named below with its reason (style rule, non-Windows
+# platform check, or conflict with a foundation plan decision).
+Checks: >-
+  -*,
+  bugprone-*,
+  cert-*,
+  concurrency-*,
+  clang-analyzer-*,
+  performance-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-throwing-static-initialization,
+  -cert-err58-cpp,
+  -clang-analyzer-osx.*,
+  -clang-analyzer-fuchsia.*,
+  -clang-analyzer-webkit.*,
+  -clang-analyzer-optin.performance.Padding,
+  -performance-enum-size,
+  -performance-no-int-to-ptr
+# Exclusion reasons:
+# - bugprone-easily-swappable-parameters: style rule; flags adjacent same-type
+#   coordinate, dimension, and Win32/PDF parameter pairs (x/y, width/height).
+# - bugprone-throwing-static-initialization, cert-err58-cpp: conflicts with
+#   GoogleTest TEST()/RECTO_UI_TEST() static test-registration objects; recto-pdf
+#   uses PdfResult<T> rather than throwing constructors (foundation plan D3, D4).
+# - clang-analyzer-osx.*, clang-analyzer-fuchsia.*, clang-analyzer-webkit.*:
+#   non-Windows platform checkers inapplicable to a Win32 C++23 target (D4).
+# - clang-analyzer-optin.performance.Padding: opt-in struct field-order style
+#   check that conflicts with logical field grouping in ETW and PDF structs.
+# - performance-enum-size: fixed-width uint32_t/uint16_t enum underlying types
+#   are intentional ABI/ETW-schema widths (D01 T01 s1, D06 T01).
+# - performance-no-int-to-ptr: Win32/ETW ABI idioms (MAKEINTRESOURCEW, IDC_ARROW,
+#   SetWindowLongPtrW, EventDataDescCreate) require integer-to-pointer casts (D4).
+WarningsAsErrors: '*'
+HeaderFilterRegex: '(^|[\\/])(src|libs)[\\/]'
+FormatStyle: none
+...
